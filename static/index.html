@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nyx</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0d0b14;
+      color: #ddd5f0;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 15px;
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    /* ── Header ── */
+    header {
+      padding: 10px 20px;
+      background: #13101e;
+      border-bottom: 1px solid #25203a;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    header h1 {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: #c5a0f5;
+    }
+    #badge {
+      margin-left: auto;
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 20px;
+      background: #1c1830;
+      color: #666;
+      transition: color 0.2s, background 0.2s;
+    }
+    #badge.connected  { color: #7ecf7e; }
+    #badge.generating { color: #f0c050; background: #1e1800; }
+    #badge.error      { color: #f07070; background: #1e0a0a; }
+
+    /* ── Chat log ── */
+    #log {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    #log::-webkit-scrollbar { width: 6px; }
+    #log::-webkit-scrollbar-track { background: transparent; }
+    #log::-webkit-scrollbar-thumb { background: #2a2040; border-radius: 3px; }
+
+    .msg { max-width: 680px; line-height: 1.55; word-break: break-word; }
+
+    /* user bubble */
+    .msg.user {
+      align-self: flex-end;
+      background: #1e1a32;
+      padding: 9px 14px;
+      border-radius: 14px 14px 4px 14px;
+      color: #cfc8e8;
+    }
+
+    /* assistant block */
+    .msg.assistant { align-self: flex-start; }
+    .msg.assistant .speaker {
+      font-size: 11px;
+      font-weight: 600;
+      color: #c5a0f5;
+      letter-spacing: 0.05em;
+      margin-bottom: 5px;
+      text-transform: uppercase;
+    }
+    .msg.assistant .bubble {
+      background: #181526;
+      padding: 9px 14px;
+      border-radius: 4px 14px 14px 14px;
+      color: #ddd5f0;
+    }
+
+    /* system / warning / error notices */
+    .msg.notice {
+      align-self: center;
+      font-size: 12px;
+      color: #555;
+      padding: 3px 0;
+    }
+    .msg.warning {
+      align-self: center;
+      font-size: 13px;
+      color: #f0a040;
+      background: #1e1400;
+      padding: 5px 14px;
+      border-radius: 8px;
+    }
+    .msg.err {
+      align-self: center;
+      font-size: 13px;
+      color: #f07070;
+      background: #1e0808;
+      padding: 5px 14px;
+      border-radius: 8px;
+    }
+
+    /* ── Input area ── */
+    #input-area {
+      padding: 12px 20px;
+      background: #13101e;
+      border-top: 1px solid #25203a;
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    #text-input {
+      flex: 1;
+      background: #0d0b14;
+      border: 1px solid #25203a;
+      border-radius: 8px;
+      padding: 9px 14px;
+      color: #ddd5f0;
+      font-size: 15px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    #text-input:focus { border-color: #6a40b0; }
+    #text-input::placeholder { color: #3d3558; }
+
+    button {
+      background: #271f44;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 18px;
+      color: #c5a0f5;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.15s;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    button:hover:not(:disabled) { background: #352a5c; }
+    button:disabled { opacity: 0.35; cursor: default; }
+
+    #stop-btn {
+      background: #2a1414;
+      color: #f09090;
+    }
+    #stop-btn:hover:not(:disabled) { background: #3e1c1c; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Nyx</h1>
+  <span id="badge">connecting…</span>
+</header>
+
+<div id="log"></div>
+
+<div id="input-area">
+  <input id="text-input" type="text" placeholder="Say something…" autocomplete="off">
+  <button id="send-btn">Send</button>
+  <button id="stop-btn" disabled>Stop</button>
+</div>
+
+<script>
+  const logEl    = document.getElementById('log');
+  const inputEl  = document.getElementById('text-input');
+  const sendBtn  = document.getElementById('send-btn');
+  const stopBtn  = document.getElementById('stop-btn');
+  const badge    = document.getElementById('badge');
+
+  let ws = null;
+  let currentBubble = null;   // active assistant .bubble element for appending transcript
+  let generating = false;
+
+  // ── DOM helpers ────────────────────────────────────────────────────────────
+
+  function esc(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function addMsg(cls, innerHtml) {
+    const el = document.createElement('div');
+    el.className = `msg ${cls}`;
+    el.innerHTML = innerHtml;
+    logEl.appendChild(el);
+    logEl.scrollTop = logEl.scrollHeight;
+    return el;
+  }
+
+  function startAssistantBlock() {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'msg assistant';
+    wrapper.innerHTML = '<div class="speaker">Nyx</div><div class="bubble"></div>';
+    logEl.appendChild(wrapper);
+    logEl.scrollTop = logEl.scrollHeight;
+    currentBubble = wrapper.querySelector('.bubble');
+    return currentBubble;
+  }
+
+  // ── State helpers ──────────────────────────────────────────────────────────
+
+  function setGenerating(on) {
+    generating = on;
+    sendBtn.disabled = on;
+    stopBtn.disabled = !on;
+    if (!on) {
+      badge.textContent = 'connected';
+      badge.className = 'connected';
+      currentBubble = null;
+    } else {
+      badge.textContent = 'generating…';
+      badge.className = 'generating';
+    }
+  }
+
+  // ── WebSocket ──────────────────────────────────────────────────────────────
+
+  function connect() {
+    const url = `ws://${location.host}/chat-ws`;
+    ws = new WebSocket(url);
+
+    ws.addEventListener('open', () => {
+      badge.textContent = 'connected';
+      badge.className = 'connected';
+      addMsg('notice', 'Connected to Nyx-Server.');
+    });
+
+    ws.addEventListener('close', () => {
+      badge.textContent = 'disconnected';
+      badge.className = 'error';
+      generating = false;
+      currentBubble = null;
+      sendBtn.disabled = false;
+      stopBtn.disabled = true;
+      addMsg('notice', 'Disconnected — reconnecting…');
+      setTimeout(connect, 2000);
+    });
+
+    ws.addEventListener('error', () => {
+      // close event fires right after; nothing extra to do
+    });
+
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+
+      switch (msg.type) {
+
+        case 'user-message':
+          currentBubble = null;
+          addMsg('user', esc(msg.text));
+          setGenerating(true);
+          break;
+
+        case 'transcript':
+          if (!currentBubble) startAssistantBlock();
+          // Append sentence; sentences arrive in order
+          if (currentBubble.textContent) currentBubble.textContent += ' ';
+          currentBubble.textContent += msg.text;
+          logEl.scrollTop = logEl.scrollHeight;
+          break;
+
+        case 'done':
+          setGenerating(false);
+          break;
+
+        case 'interrupted':
+          setGenerating(false);
+          addMsg('notice', 'Interrupted.');
+          break;
+
+        case 'warning':
+          addMsg('warning', esc(msg.message));
+          break;
+
+        case 'error':
+          setGenerating(false);
+          badge.className = 'error';
+          addMsg('err', 'Error: ' + esc(msg.message));
+          break;
+      }
+    });
+  }
+
+  // ── Send / interrupt ───────────────────────────────────────────────────────
+
+  function sendText() {
+    const text = inputEl.value.trim();
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'text-input', text }));
+    inputEl.value = '';
+  }
+
+  sendBtn.addEventListener('click', sendText);
+
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendText();
+    }
+  });
+
+  stopBtn.addEventListener('click', () => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'interrupt' }));
+    }
+  });
+
+  // ── Boot ───────────────────────────────────────────────────────────────────
+
+  connect();
+  inputEl.focus();
+</script>
+
+</body>
+</html>
